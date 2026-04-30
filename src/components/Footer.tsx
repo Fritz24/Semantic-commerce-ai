@@ -1,6 +1,32 @@
+'use client';
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 export default function Footer() {
+    const [categories, setCategories] = useState<string[]>(['Skin Care', 'Clothing', 'Shoes', 'Electronics']);
+
+    useEffect(() => {
+        const fetchCategories = async () => {
+            if (!SUPABASE_URL || !SUPABASE_KEY || SUPABASE_URL === 'your-supabase-url-here') return;
+            try {
+                const res = await fetch(`${SUPABASE_URL}/rest/v1/products?select=category`, {
+                    headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    const uniqueCats = Array.from(new Set(data.map((p: any) => p.category))).filter(Boolean);
+                    if (uniqueCats.length > 0) setCategories(uniqueCats as string[]);
+                }
+            } catch (err) {
+                console.warn('Footer categories fetch failed');
+            }
+        };
+        fetchCategories();
+    }, []);
+
     return (
         <footer className="border-t border-[var(--border)] bg-white">
             <div className="mx-auto max-w-7xl px-6 py-12">
@@ -8,10 +34,10 @@ export default function Footer() {
                     {/* Brand */}
                     <div className="md:col-span-1">
                         <Link href="/" className="text-xl font-bold tracking-[0.25em] uppercase">
-                            HAAN
+                            MALL
                         </Link>
                         <p className="mt-3 text-sm text-[var(--muted-foreground)] leading-relaxed">
-                            Personal care brand building a better future for the planet and humanity.
+                            MALL: Your global destination for diverse products and lifestyle essentials.
                         </p>
                     </div>
 
@@ -19,9 +45,9 @@ export default function Footer() {
                     <div>
                         <h4 className="font-semibold text-sm mb-4">Shop</h4>
                         <ul className="space-y-2.5">
-                            {['Skin Care', 'Hand Care', 'Body Care', 'Oral Care'].map((item) => (
+                            {categories.slice(0, 5).map((item) => (
                                 <li key={item}>
-                                    <Link href="/shop" className="text-sm text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors">
+                                    <Link href={`/shop?category=${item.toLowerCase()}`} className="text-sm text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors capitalize">
                                         {item}
                                     </Link>
                                 </li>
@@ -61,7 +87,7 @@ export default function Footer() {
                 {/* Bottom bar */}
                 <div className="mt-12 pt-8 border-t border-[var(--border)] flex flex-col md:flex-row items-center justify-between gap-4">
                     <div className="flex items-center gap-4 text-sm text-[var(--muted-foreground)]">
-                        <span>© 2026 HAAN</span>
+                        <span>© 2026 MALL</span>
                         <span>·</span>
                         <span>Privacy Policy</span>
                         <span>·</span>

@@ -23,7 +23,10 @@ function ShopContent() {
     const [loading, setLoading] = useState(false);
 
     const fetchProducts = useCallback(async () => {
-        if (!isConfigured) return;
+        if (!isConfigured) {
+            setProducts(mockProducts);
+            return;
+        }
         setLoading(true);
         try {
             const res = await fetch(`${SUPABASE_URL}/rest/v1/products?select=id,name,description,category,brand,price,color,style,popularity,image_url&order=created_at.desc`, {
@@ -34,24 +37,37 @@ function ShopContent() {
             });
             if (res.ok) {
                 const data = await res.json();
-                if (data.length > 0) setProducts(data);
+                setProducts(data);
+            } else {
+                setProducts(mockProducts);
             }
         } catch {
             console.warn('Supabase fetch failed, using mock data');
+            setProducts(mockProducts);
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [isConfigured]);
 
     useEffect(() => {
         fetchProducts();
     }, [fetchProducts]);
 
+    const dynamicCategories = useMemo(() => {
+        const cats = new Set(products.filter(p => p.category).map(p => p.category));
+        return ['all', ...Array.from(cats)].sort();
+    }, [products]);
+
+    const dynamicBrands = useMemo(() => {
+        const brs = new Set(products.filter(p => p.brand).map(p => p.brand));
+        return ['all', ...Array.from(brs)].sort();
+    }, [products]);
+
     const filtered = useMemo(() => {
         let result = [...products];
 
         if (category !== 'all') {
-            result = result.filter((p) => p.category === category);
+            result = result.filter((p) => p.category?.toLowerCase() === category.toLowerCase());
         }
         if (brand !== 'all') {
             result = result.filter((p) => (p.brand || '').toLowerCase() === brand.toLowerCase());
@@ -84,7 +100,7 @@ function ShopContent() {
             <div className="mb-8">
                 <h1 className="text-3xl font-bold mb-2">Catalog</h1>
                 <p className="text-[var(--muted-foreground)]">
-                    Discover our complete range of personal care products
+                    Explore our diverse range of quality products
                 </p>
             </div>
 
@@ -96,7 +112,7 @@ function ShopContent() {
                         <div>
                             <h3 className="font-semibold text-sm mb-3">Category</h3>
                             <div className="flex flex-wrap lg:flex-col gap-1.5">
-                                {categories.map((cat) => (
+                                {dynamicCategories.map((cat) => (
                                     <button
                                         key={cat}
                                         onClick={() => setCategory(cat)}
@@ -115,10 +131,10 @@ function ShopContent() {
                         <div>
                             <h3 className="font-semibold text-sm mb-3">Brand</h3>
                             <div className="flex flex-wrap lg:flex-col gap-1.5">
-                                {['all', "HAAN", "Nike", "Honda", "Apple"].map((br) => (
+                                {dynamicBrands.map((br) => (
                                     <button
                                         key={br}
-                                        onClick={() => setBrand(br)}
+                                        onClick={() => setBrand(br as string)}
                                         className={`text-left px-3 py-2 rounded-xl text-sm transition-all ${brand === br
                                             ? 'bg-[var(--foreground)] text-white font-medium'
                                             : 'bg-[var(--muted)] text-[var(--muted-foreground)] hover:bg-[var(--accent-soft)]'

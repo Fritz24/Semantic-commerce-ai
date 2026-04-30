@@ -51,6 +51,16 @@ export interface Database {
                     updated_at?: string;
                 };
             };
+            product_interactions: {
+                Row: { id: string; product_id: string; event_type: string; session_id: string; created_at: string; };
+                Insert: { id?: string; product_id: string; event_type: string; session_id?: string; created_at?: string; };
+                Update: { id?: string; product_id?: string; event_type?: string; session_id?: string; created_at?: string; };
+            };
+            search_feedback: {
+                Row: { id: string; query: string; result_count: number; top_product_id: string | null; session_id: string | null; created_at: string; };
+                Insert: { id?: string; query: string; result_count?: number; top_product_id?: string | null; session_id?: string | null; created_at?: string; };
+                Update: { id?: string; query?: string; result_count?: number; top_product_id?: string | null; session_id?: string | null; created_at?: string; };
+            };
         };
         Functions: {
             match_products: {

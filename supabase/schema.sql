@@ -101,3 +101,136 @@ CREATE POLICY "Allow public update" ON products
 
 CREATE POLICY "Allow public delete" ON products
   FOR DELETE USING (true);
+
+-- ═══════════════════════════════════════════════════════════════
+-- Behavioral Analytics: Product Interactions
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS product_interactions (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('view', 'click', 'favorite', 'cart', 'purchase')),
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Indexes for fast aggregation
+CREATE INDEX IF NOT EXISTS interactions_product_idx ON product_interactions (product_id);
+CREATE INDEX IF NOT EXISTS interactions_session_idx ON product_interactions (session_id);
+CREATE INDEX IF NOT EXISTS interactions_event_idx ON product_interactions (event_type);
+CREATE INDEX IF NOT EXISTS interactions_created_idx ON product_interactions (created_at DESC);
+
+-- RLS: allow public read/write for interactions
+ALTER TABLE product_interactions ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Allow public read interactions" ON product_interactions
+  FOR SELECT USING (true);
+
+CREATE POLICY "Allow public insert interactions" ON product_interactions
+  FOR INSERT WITH CHECK (true);
+
+-- ═══════════════════════════════════════════════════════════════
+-- Compute Popularity Score from behavioral signals
+-- Weighted: view=1, click=2, favorite=5, cart=8, purchase=15
+-- Returns 0–100 normalized score
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE FUNCTION compute_popularity(target_product_id UUID)
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  raw_score NUMERIC;
+  max_score NUMERIC;
+  normalized INTEGER;
+BEGIN
+  -- Weighted sum of interactions for this product
+  SELECT COALESCE(SUM(
+    CASE event_type
+      WHEN 'view' THEN 1
+      WHEN 'click' THEN 2
+      WHEN 'favorite' THEN 5
+      WHEN 'cart' THEN 8
+      WHEN 'purchase' THEN 15
+      ELSE 0
+    END
+  ), 0) INTO raw_score
+  FROM product_interactions
+  WHERE product_id = target_product_id;
+
+  -- Get the max score across all products for normalization
+  SELECT COALESCE(MAX(product_score), 1) INTO max_score
+  FROM (
+    SELECT SUM(
+      CASE event_type
+        WHEN 'view' THEN 1
+        WHEN 'click' THEN 2
+        WHEN 'favorite' THEN 5
+        WHEN 'cart' THEN 8
+        WHEN 'purchase' THEN 15
+        ELSE 0
+      END
+    ) AS product_score
+    FROM product_interactions
+    GROUP BY product_id
+  ) scores;
+
+  -- Normalize to 0–100
+  normalized := LEAST(ROUND((raw_score / max_score) * 100), 100);
+  RETURN normalized;
+END;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════
+-- ═══════════════════════════════════════════════════════════════
+-- Behavioral Analytics: Search Feedback
+-- Logs every search for admin-only gap detection
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS search_feedback (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  query TEXT NOT NULL,
+  result_count INTEGER NOT NULL DEFAULT 0,
+  top_product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+  session_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE search_feedback ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Allow public read search_feedback" ON search_feedback FOR SELECT USING (true);
+CREATE POLICY "Allow public insert search_feedback" ON search_feedback FOR INSERT WITH CHECK (true);
+
+-- ═══════════════════════════════════════════════════════════════
+-- CLOSING THE LOOP: Automatic Popularity Sync
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE FUNCTION sync_product_popularity()
+RETURNS TRIGGER AS $$
+BEGIN
+  -- Perform calculation and update the main product row
+  UPDATE products
+  SET popularity = compute_popularity(NEW.product_id)
+  WHERE id = NEW.product_id;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Trigger to update popularity whenever a new interaction is logged
+DROP TRIGGER IF EXISTS update_popularity_on_interaction ON product_interactions;
+CREATE TRIGGER update_popularity_on_interaction
+AFTER INSERT ON product_interactions
+FOR EACH ROW
+EXECUTE FUNCTION sync_product_popularity();
+
+-- ═══════════════════════════════════════════════════════════════
+-- STORAGE: Image Upload Bucket
+-- ═══════════════════════════════════════════════════════════════
+
+-- Ensure the products storage bucket exists
+INSERT INTO storage.buckets (id, name, public) 
+VALUES ('products', 'products', true) 
+ON CONFLICT (id) DO NOTHING;
+
+-- Policies for public reading and uploading
+CREATE POLICY "Public Access" ON storage.objects FOR SELECT USING ( bucket_id = 'products' );
+CREATE POLICY "Public Insert" ON storage.objects FOR INSERT WITH CHECK ( bucket_id = 'products' );

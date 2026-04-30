@@ -33,7 +33,7 @@ export default function Navbar() {
             <div className="mx-auto flex h-full items-center justify-between transition-all duration-500 px-6 md:px-10">
                 {/* Logo */}
                 <Link href="/" className="text-xl font-bold tracking-[0.25em] uppercase hover:scale-105 transition-transform">
-                    HAAN
+                    MALL
                 </Link>
 
                 {/* Desktop Nav */}
@@ -111,8 +111,8 @@ export default function Navbar() {
             {/* Mobile menu */}
             {mobileOpen && (
                 <div className={`md:hidden animate-slide-up transition-all duration-300 ${scrolled
-                        ? 'mt-2 rounded-3xl glass border shadow-xl'
-                        : 'border-t border-[var(--border)] bg-white'
+                    ? 'mt-2 rounded-3xl glass border shadow-xl'
+                    : 'border-t border-[var(--border)] bg-white'
                     }`}>
                     <nav className="flex flex-col gap-1 p-4">
                         {navLinks.map((link) => (

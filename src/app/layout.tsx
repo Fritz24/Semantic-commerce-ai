@@ -12,7 +12,7 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "HAAN — Your Daily Adventure Partners",
+  title: "MALL — Your Multi-Product Destination",
   description: "Premium personal care products for the planet and humanity. Sustainable, effective, stylish.",
   keywords: ["skincare", "personal care", "sustainable", "beauty", "hand cream", "body care"],
 };

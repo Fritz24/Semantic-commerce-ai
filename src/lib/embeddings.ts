@@ -2,6 +2,7 @@ import { pipeline, type FeatureExtractionPipeline } from '@xenova/transformers';
 
 let extractor: FeatureExtractionPipeline | null = null;
 let loading = false;
+let available = true; // Track if the model is reachable
 const waiters: Array<(pipe: FeatureExtractionPipeline) => void> = [];
 
 /**
@@ -9,10 +10,10 @@ const waiters: Array<(pipe: FeatureExtractionPipeline) => void> = [];
  * The model (~23 MB) is downloaded once and cached.
  */
 async function getExtractor(): Promise<FeatureExtractionPipeline> {
+    if (!available) throw new Error('Embedding model is currently unavailable');
     if (extractor) return extractor;
 
     if (loading) {
-        // Another caller is already loading — wait for it
         return new Promise<FeatureExtractionPipeline>((resolve) => {
             waiters.push(resolve);
         });
@@ -21,13 +22,30 @@ async function getExtractor(): Promise<FeatureExtractionPipeline> {
     loading = true;
     console.log('🔄 Loading embedding model (all-MiniLM-L6-v2)...');
 
-    extractor = await pipeline(
-        'feature-extraction',
-        'Xenova/all-MiniLM-L6-v2',
-        { quantized: true }
-    );
+    try {
+        // Create a promise that rejects after 15 seconds
+        const timeoutPromise = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Embedding model load timed out')), 15000)
+        );
 
-    console.log('✅ Embedding model loaded');
+        // Race the pipeline loading against the timeout
+        extractor = await Promise.race([
+            pipeline(
+                'feature-extraction',
+                'Xenova/all-MiniLM-L6-v2',
+                { quantized: true }
+            ),
+            timeoutPromise
+        ]);
+
+        console.log('✅ Embedding model loaded');
+    } catch (err) {
+        console.error('❌ Failed to load embedding model:', err);
+        available = false; // Disable future attempts
+        loading = false;
+        throw err;
+    }
+
     loading = false;
 
     // Resolve any waiting callers

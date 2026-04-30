@@ -270,7 +270,7 @@ export default function HeroSection() {
                     </div>
                     <div>
                         <p className="text-[var(--muted-foreground)] leading-[1.75] mb-8 text-[15px]">
-                            <span className="font-semibold text-[var(--foreground)]">HAAN is a personal care brand</span> that wants to build a
+                            <span className="font-semibold text-[var(--foreground)]">MALL is a modern multi-product</span> store that wants to build a
                             better future for the planet and humanity. Our aim is to celebrate the pleasure of self-care through a disruptive
                             approach where sustainability and effectiveness meet style.
                         </p>

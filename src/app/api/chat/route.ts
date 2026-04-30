@@ -1,296 +1,261 @@
 // @ts-nocheck
 import { NextRequest, NextResponse } from 'next/server';
-import { getEmbedding, cosineSimilarity, buildEmbeddingText } from '@/lib/embeddings';
+import { getEmbedding, cosineSimilarity } from '@/lib/embeddings';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { mockProducts } from '@/data/mockProducts';
 import { Product } from '@/types';
+import { analyzeQuery, enrichQuery, logSearchFeedback } from '@/lib/nlp/analyzer';
+import { formatProductList } from '@/lib/nlp/reasoning';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 
-/* ── Synonym expansion ────────────────────────────── */
-const synonymMap: Record<string, string[]> = {
-    cheap: ['affordable', 'budget', 'inexpensive', 'low-cost', 'economical', 'value'],
-    expensive: ['luxury', 'premium', 'high-end', 'upscale', 'deluxe'],
-    beach: ['summer', 'ocean', 'tropical', 'seaside', 'sun', 'vacation', 'holiday'],
-    everyday: ['daily', 'regular', 'routine', 'basic', 'casual'],
-    evening: ['night', 'nighttime', 'pm', 'bedtime', 'sleep'],
-    skin: ['face', 'facial', 'skincare', 'complexion', 'derma'],
-    body: ['lotion', 'moisturizer', 'hydrating', 'shower'],
-    hand: ['hands', 'palm', 'sanitizer', 'wash'],
-    natural: ['organic', 'clean', 'eco', 'green', 'plant-based'],
-    anti_aging: ['wrinkle', 'fine lines', 'youthful', 'rejuvenate', 'revitalize'],
-};
+const genAI = process.env.GEMINI_API_KEY
+    ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
+    : null;
 
-function expandQueryText(query: string): string {
-    let expanded = query.toLowerCase();
-    Object.entries(synonymMap).forEach(([key, syns]) => {
-        for (const syn of syns) {
-            if (expanded.includes(syn)) {
-                expanded += ` ${key}`;
-                break;
-            }
-        }
-        if (expanded.includes(key)) {
-            expanded += ` ${syns.slice(0, 3).join(' ')}`;
-        }
-    });
-    return expanded;
+// Temporary serverless memory (would use Redis/Supabase in production)
+const memoryCache: Record<string, { lastIntents: string[] }> = {};
+
+function getSessionId(req: NextRequest) {
+    // For local dev, IP or simple token suffices
+    return req.headers.get('x-forwarded-for') || 'local-session';
 }
 
-/* ── Price bracket detection ──────────────────────── */
-function detectPriceBracket(query: string): [number, number] | null {
-    const lower = query.toLowerCase();
+function processPriceScore(price: number, budget: [number, number] | null): number {
+    if (!budget) return 0;
+    const [min, max] = budget;
 
-    // "under X FCFA"
-    const underMatch = lower.match(/(?:under|less\s*than|below|max)\s*(\d+(?:\.?\d+)?)\s*(?:\$|fcfa)?/i);
-    if (underMatch) return [0, parseInt(underMatch[1].replace(/\./g, ''))];
-
-    // "over X FCFA"
-    const overMatch = lower.match(/(?:over|more\s*than|above|min)\s*(\d+(?:\.?\d+)?)\s*(?:\$|fcfa)?/i);
-    if (overMatch) return [parseInt(overMatch[1].replace(/\./g, '')), 999999];
-
-    // Keywords
-    if (/cheap|affordable|budget|inexpensive|value/.test(lower)) return [0, 10000];
-    if (/expensive|luxury|premium|high.?end|splurge/.test(lower)) return [20000, 999999];
-    if (/mid.?range|moderate|reasonable/.test(lower)) return [10000, 20000];
-
-    return null;
+    // Soft scoring logic
+    if (price >= min && price <= max) return 30; // Perfect fit
+    if (price < min) return 10; // Under expected minimum (bargain)
+    if (price > max && price <= max * 1.3) return -5; // Slightly over
+    return -20; // Violates budget heavily
 }
 
-/* ── Dynamic response builder ─────────────────────── */
-function generateResponse(query: string, products: Product[]): string {
-    const lower = query.toLowerCase();
-
-    if (products.length === 0) {
-        const fallbacks = [
-            "Hmm, I couldn't find an exact match for that, but I'd love to help! Could you tell me more about what you're looking for? 🤔",
-            "I'm not finding a perfect match — could you give me a bit more detail? For example, what occasion is it for, or what's your budget? 💭",
-            "That's a tricky one! Try describing what you need differently — like the occasion, your style preference, or a price range. 🔍",
-        ];
-        return fallbacks[Math.floor(Math.random() * fallbacks.length)];
-    }
-
-    // Detect intent categories
-    const isBeach = /beach|summer|ocean|tropical|sun|vacation/.test(lower);
-    const isCheap = /cheap|affordable|budget|under|inexpensive|value/.test(lower);
-    const isLuxury = /luxury|premium|expensive|best|high.?end|splurge/.test(lower);
-    const isSkin = /skin|face|facial|complexion/.test(lower);
-    const isBody = /body|lotion|moisturiz/.test(lower);
-    const isEvening = /evening|night|bedtime|sleep/.test(lower);
-    const isGift = /gift|present|someone|friend/.test(lower);
-
-    // Build dynamic intro
-    const intros: string[] = [];
-
-    if (isBeach && isCheap) {
-        intros.push(
-            "🏖️ Beach vibes on a budget? Say no more! Here are some fantastic finds:",
-            "🌊 Affordable beach essentials coming right up! These won't break the bank:",
-        );
-    } else if (isBeach) {
-        intros.push(
-            "🏖️ Ready for some sun and surf? These products are perfect for beach days:",
-            "🌴 Beach-ready picks just for you! Here's what I recommend:",
-        );
-    } else if (isCheap) {
-        intros.push(
-            "💰 Great taste doesn't have to cost a fortune! Check these out:",
-            "✨ Budget-friendly and still amazing — here are my top picks:",
-        );
-    } else if (isLuxury) {
-        intros.push(
-            "💎 Treat yourself to the best! Here are our premium selections:",
-            "✨ For those who appreciate the finer things — you'll love these:",
-        );
-    } else if (isEvening) {
-        intros.push(
-            "🌙 Perfect for your evening routine! These products work while you rest:",
-            "💤 Nighttime self-care at its finest — here are my recommendations:",
-        );
-    } else if (isGift) {
-        intros.push(
-            "🎁 Great gift ideas! Any of these would make someone's day:",
-            "💝 Looking for the perfect gift? These are crowd-pleasers:",
-        );
-    } else if (isSkin) {
-        intros.push(
-            "🧴 For glowing, healthy skin — here are my top recommendations:",
-            "✨ Skincare goals? These products have you covered:",
-        );
-    } else if (isBody) {
-        intros.push(
-            "🧴 Body care essentials that feel amazing — check these out:",
-            "💧 Keep your skin hydrated and happy with these picks:",
-        );
-    } else {
-        intros.push(
-            "🔍 Based on what you're looking for, I think you'll love these:",
-            "✨ Great choices! Here's what matches your vibe:",
-            "👀 I found some perfect matches for you:",
-        );
-    }
-
-    const intro = intros[Math.floor(Math.random() * intros.length)];
-
-    // Build product details with reasons
-    const details = products.map((p, i) => {
-        const reasons: string[] = [];
-
-        if (isBeach && /beach|summer|sun|tropical/.test(`${p.description} ${p.brand}`.toLowerCase()))
-            reasons.push('beach-ready');
-        if (isCheap && p.price <= 10000) reasons.push('great value');
-        if (isLuxury && p.price >= 20000) reasons.push('premium choice');
-        if (p.popularity > 90) reasons.push('⭐ customer favorite');
-        if (isEvening && /night|evening|sleep/.test(p.description.toLowerCase())) reasons.push('perfect for nighttime');
-        if (isSkin && p.category === 'skin') reasons.push('skincare match');
-
-        const reasonText = reasons.length > 0 ? ` — ${reasons.join(', ')}` : '';
-        return `${i + 1}. **${p.name}** (${p.price.toLocaleString()} FCFA)${reasonText}`;
-    }).join('\n');
-
-    // Dynamic closing
-    const closings = [
-        "Want me to narrow it down further or find something different? 😊",
-        "Need more details about any of these? Just ask! 💬",
-        "I can also filter by price, occasion, or style — just let me know! 🎯",
-        "Shall I look for more options or tell you more about any of these? 🛍️",
+function dynamicResponseBuilder(isGreeting: boolean, isRefine: boolean, productCount: number, listStr: string): string {
+    const intros = [
+        "I've analyzed your request. Here's what I found:",
+        "Based on what you're looking for, these are the strongest matches:",
+        "Scanning the catalog... here are the best options for you:",
+        "Cross-referencing your criteria with our inventory:",
     ];
-    const closing = closings[Math.floor(Math.random() * closings.length)];
+    const greetIntros = [
+        "Hey there! 👋 I'm ready to help you find the perfect items. Just tell me what you're looking for.",
+        "Hello! Welcome to the store. Describe what you need — style, price, category — and I'll find it.",
+        "Hi! 🛍️ I can help you discover products. What are you shopping for today?",
+    ];
+    const refineIntros = [
+        "Got it, adjusting the search:",
+        "Sure, let me refine those results:",
+        "Looking for alternatives:",
+    ];
+    const thanksResponses = [
+        "You're welcome! Let me know if you need anything else. 😊",
+        "Happy to help! Feel free to ask anytime.",
+        "Glad I could assist! Anything else you'd like to explore?",
+    ];
 
-    return `${intro}\n\n${details}\n\n${closing}`;
+    if (isGreeting && productCount === 0) {
+        return greetIntros[Math.floor(Math.random() * greetIntros.length)];
+    }
+
+    if (productCount === 0) {
+        return "I couldn't find a high-confidence match for that. Could you describe the style, price, or category you have in mind differently?";
+    }
+
+    let intro: string;
+    if (isRefine) {
+        intro = refineIntros[Math.floor(Math.random() * refineIntros.length)];
+    } else {
+        intro = intros[Math.floor(Math.random() * intros.length)];
+    }
+    if (isGreeting) intro = `Hey! 👋 ${intro}`;
+
+    return `${intro}\n\n${listStr}\n\nCan I get you more details on any of these, or refine the search?`;
 }
 
-/* ── Main chat handler ────────────────────────────── */
 export async function POST(req: NextRequest) {
     try {
         const { message } = await req.json();
+        const sessionId = getSessionId(req);
 
         if (!message || typeof message !== 'string') {
-            return NextResponse.json(
-                { error: 'Message is required' },
-                { status: 400 }
-            );
+            return NextResponse.json({ error: 'Message is required' }, { status: 400 });
         }
 
-        // Expand query with synonyms for better semantic matching
-        const expandedQuery = expandQueryText(message);
-        const priceBracket = detectPriceBracket(message);
+        if (!memoryCache[sessionId]) memoryCache[sessionId] = { lastIntents: [] };
 
-        let matchedProducts: Product[] = [];
+        // Step 1: Start analysis and pre-load embedding extractor in parallel
+        const [analysis, _] = await Promise.all([
+            analyzeQuery(message),
+            getEmbedding("Warmup") // Ensures model is loaded and ready
+        ]);
 
-        if (isSupabaseConfigured()) {
-            // ── Supabase path: true semantic search ──────
-            try {
-                const queryEmbedding = await getEmbedding(expandedQuery);
+        // Step 4: Hybrid Search Engine execution
+        let matchedProducts: { product: Product, score: number }[] = [];
 
+        try {
+            // A: Vector Semantic Retrieval on Contextually Enriched String
+            const queryEmbedding = await getEmbedding(analysis.enrichedText);
+
+            if (isSupabaseConfigured()) {
                 const { data, error } = (await supabase.rpc('match_products', {
                     query_embedding: queryEmbedding,
-                    match_threshold: 0.25,
-                    match_count: 10,
-                })) as { data: any[] | null, error: any };
+                    match_threshold: 0.15, // lowered to allow scoring logic to filter
+                    match_count: 15,
+                })) as { data: any[], error: any };
 
-                if (error) throw error;
-
-                if (data && data.length > 0) {
-                    matchedProducts = data.map((row: Record<string, unknown>) => ({
-                        id: row.id as string,
-                        name: row.name as string,
-                        description: row.description as string,
-                        category: row.category as string,
-                        price: Number(row.price),
-                        brand: (row.brand as string) || '',
-                        color: (row.color as string) || '',
-                        style: (row.style as string) || '',
-                        popularity: Number(row.popularity),
-                        image_url: (row.image_url as string) || '',
-                        similarity: Number((row as Record<string, unknown>).similarity),
+                if (!error && data && data.length > 0) {
+                    matchedProducts = data.map(row => ({
+                        product: { ...row, price: Number(row.price), popularity: Number(row.popularity) },
+                        score: Number(row.similarity) * 100
                     }));
                 }
-            } catch (err) {
-                console.error('Supabase search failed, falling back to mock:', err);
-                // Fall through to mock search
             }
-        }
 
-        // ── Fallback: mock data with keyword + embedding-like scoring ──
-        if (matchedProducts.length === 0) {
-            try {
-                // Try to use embeddings on mock data
-                const queryEmbedding = await getEmbedding(expandedQuery);
+            // B: Keyword Fallback for Supabase (Handles newly added products without embeddings yet)
+            if (matchedProducts.length === 0 && isSupabaseConfigured()) {
+                const searchWords = message.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+                if (searchWords.length > 0) {
+                    const orFilter = searchWords.map(w => `name.ilike.*${w}*,description.ilike.*${w}*,category.ilike.*${w}*`).join(',');
+                    const { data: kwData } = await supabase
+                        .from('products')
+                        .select('id,name,description,category,brand,price,color,style,popularity,image_url')
+                        .or(orFilter)
+                        .limit(5);
 
-                // Generate embeddings for mock products on the fly
-                const scored = await Promise.all(
-                    mockProducts.map(async (product) => {
-                        const productText = buildEmbeddingText(product);
-                        const productEmbedding = await getEmbedding(productText);
-                        const similarity = cosineSimilarity(queryEmbedding, productEmbedding);
-
-                        // Composite score: similarity + price fit + popularity
-                        let score = similarity * 100;
-
-                        if (priceBracket) {
-                            if (product.price >= priceBracket[0] && product.price <= priceBracket[1]) {
-                                score += 15;
-                            } else {
-                                score -= 10;
-                            }
-                        }
-
-                        score += product.popularity / 20;
-
-                        return { product: { ...product, similarity }, score };
-                    })
-                );
-
-                scored.sort((a, b) => b.score - a.score);
-                matchedProducts = scored.slice(0, 5).map((s) => s.product);
-            } catch {
-                // If embeddings fail too, use basic keyword matching
-                console.warn('Embeddings unavailable, using keyword fallback');
-                const keywords = expandedQuery.split(/\s+/);
-                const scored = mockProducts.map((product) => {
-                    const text = `${product.name} ${product.description} ${product.category} ${product.brand || ''} ${product.style}`.toLowerCase();
-                    let score = 0;
-                    keywords.forEach((kw) => {
-                        if (text.includes(kw)) score += 10;
-                    });
-                    if (priceBracket) {
-                        if (product.price >= priceBracket[0] && product.price <= priceBracket[1]) score += 15;
-                        else score -= 5;
+                    if (kwData && kwData.length > 0) {
+                        matchedProducts = kwData.map(p => ({
+                            product: { ...p, price: Number(p.price), popularity: Number(p.popularity) },
+                            score: 50 // Generic high score for keyword matches
+                        }));
                     }
-                    score += product.popularity / 20;
-                    return { product, score };
-                });
-                scored.sort((a, b) => b.score - a.score);
-                matchedProducts = scored.filter((s) => s.score > 5).slice(0, 5).map((s) => s.product);
-
-                if (matchedProducts.length === 0) {
-                    matchedProducts = [...mockProducts].sort((a, b) => b.popularity - a.popularity).slice(0, 3);
                 }
             }
+
+            // C: Fallback to mock products if no Supabase matches
+            if (matchedProducts.length === 0) {
+                matchedProducts = await Promise.all(
+                    mockProducts.map(async (p) => {
+                        const bText = `${p.name} ${p.brand} ${p.category} ${p.description}`;
+                        const pEmbed = await getEmbedding(bText);
+                        return {
+                            product: p,
+                            score: cosineSimilarity(queryEmbedding, pEmbed) * 100
+                        };
+                    })
+                );
+            }
+        } catch (err) {
+            // Severe Vector failure
+            console.error('Vector processing failed, cascading to soft NLP retrieval', err);
+            // Simulate retrieval for hybrid path continuation
+            matchedProducts = mockProducts.map(p => ({ product: p, score: 30 }));
         }
 
-        // Apply price filter post-search if needed
-        if (priceBracket && matchedProducts.length > 3) {
-            const filtered = matchedProducts.filter(
-                (p) => p.price >= priceBracket[0] && p.price <= priceBracket[1]
+        // Step 5: Advanced Custom Reasoning Scoring (Soft filtering)
+        matchedProducts.forEach(match => {
+            // Add price score proximity
+            match.score += processPriceScore(match.product.price, analysis.signals.budget);
+            // Popularity boost
+            match.score += match.product.popularity / 10;
+        });
+
+        // Step 5b: Hard price filter — ONLY when user gave explicit numbers (e.g. "under 15000")
+        if (analysis.signals.budget && analysis.signals.budgetIsHard) {
+            const [min, max] = analysis.signals.budget;
+            const hardFiltered = matchedProducts.filter(
+                m => m.product.price >= min && m.product.price <= max
             );
-            if (filtered.length >= 2) {
-                matchedProducts = filtered;
+            // Only apply hard filter if it leaves us with results; otherwise keep soft-scored list
+            if (hardFiltered.length > 0) {
+                matchedProducts = hardFiltered;
             }
         }
 
-        // Limit to top 5
-        matchedProducts = matchedProducts.slice(0, 5);
+        // Rank by final composite score
+        matchedProducts.sort((a, b) => b.score - a.score);
 
-        const response = generateResponse(message, matchedProducts);
+        // Take top 3 confident matches
+        const finalProducts = matchedProducts.filter(m => m.score > 15).slice(0, 3).map(m => m.product);
+
+        // Step 6: Response Builder (Dynamic, Non-LLM)
+        let responseText = dynamicResponseBuilder(
+            analysis.signals.isGreeting,
+            analysis.signals.isRefine,
+            finalProducts.length,
+            formatProductList(finalProducts, analysis.signals)
+        );
+
+        // Step 7: Fallback to Gemma if the custom engine completely crashed or has zero confidence
+        let usedGeminiFallback = false;
+        if (finalProducts.length === 0 && !analysis.signals.isGreeting && process.env.GEMINI_API_KEY) {
+            try {
+                // Parallelize category fetching and AI initialization
+                const [catRes, dynamicGenAI] = await Promise.all([
+                    isSupabaseConfigured()
+                        ? supabase.from('products').select('category').limit(100) // Limit scan for speed
+                        : Promise.resolve({ data: null }),
+                    Promise.resolve(new GoogleGenerativeAI(process.env.GEMINI_API_KEY))
+                ]);
+
+                let availableCategories = ['Skin Care', 'Clothing', 'Shoes', 'Electronics'];
+                if (catRes.data) {
+                    const found = Array.from(new Set(catRes.data.map(c => c.category))).filter(Boolean);
+                    if (found.length > 0) availableCategories = found as string[];
+                }
+
+                const model = dynamicGenAI.getGenerativeModel({
+                    model: 'gemini-1.5-flash', // Flash supports powerful Search Grounding
+                    tools: [{ googleSearchRetrieval: {} }] as any
+                });
+
+                const prompt = `You are the MALL AI Expert. A user is asking about: "${message}"
+You have access to Google Search to perform "Quick Research" on products, brands, or categories mentioned.
+
+Available Categories in Store: ${availableCategories.join(', ')}
+
+Your Goal:
+1. Perform a quick research on the product or brand if needed.
+2. provide a detailed, expert-level response grounded in facts.
+3. If relevant, providing a CLICKABLE link: [Browse Category Name](/shop?category=categoryname).
+
+Respond warmly and professionally. Keep it under 4 sentences unless the user asked for technical specs.`;
+
+                const res = await model.generateContent(prompt);
+                const geminiText = res.response.text();
+                responseText = `${geminiText.trim()}\n\n[Research Grounded by Google Search]`;
+                usedGeminiFallback = true;
+            } catch (e) {
+                console.error('Gemma fallback failed:', e);
+                responseText = "I'm having a bit of trouble finding that right now. Feel free to browse our full catalog!";
+            }
+        }
+
+        // 📊 SEARCH FEEDBACK: Log every search for analytics
+        logSearchFeedback(
+            message,
+            finalProducts.length,
+            finalProducts[0]?.id,
+            sessionId
+        );
+
+        // Save memory
+        memoryCache[sessionId].lastIntents.push(analysis.intent);
 
         return NextResponse.json({
-            message: response,
-            products: matchedProducts,
+            message: responseText,
+            products: finalProducts,
+            meta: {
+                intent: analysis.intent,
+                confidence: analysis.score,
+                usedGeminiFallback,
+            }
         });
-    } catch (error) {
-        console.error('Chat error:', error);
+
+    } catch (err) {
+        console.error('Core routing constraint failure:', err);
         return NextResponse.json(
-            { error: 'Something went wrong. Please try again.' },
+            { message: "A critical system error occurred in the logic pipeline.", products: [] },
             { status: 500 }
         );
     }

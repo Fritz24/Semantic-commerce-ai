@@ -1,11 +1,13 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { ChatMessage } from '@/types';
+import Link from 'next/link';
+import { ChatMessage, Product } from '@/types';
+import { useTracker } from '@/hooks/useTracker';
 
 const greetings = [
     "Hey there! 👋 I'm your shopping assistant. Ask me anything — like \"I need something for the beach\" or \"show me affordable skincare\"!",
-    "Hi! 🌟 Welcome to HAAN! I can help you find the perfect products. Try asking me about occasions, budgets, or skin types!",
+    "Hi! 🌟 Welcome to MALL! I can help you find the perfect products. Try asking me about occasions, budgets, or categories!",
     "Hello! ✨ I'm here to help you discover amazing products. What are you looking for today?",
 ];
 
@@ -112,7 +114,7 @@ export default function Chatbot() {
                                 </svg>
                             </div>
                             <div>
-                                <h3 className="font-semibold text-sm">HAAN Assistant</h3>
+                                <h3 className="font-semibold text-sm">MALL Assistant</h3>
                                 <p className="text-xs text-[var(--foreground)]/60">AI-powered shopping help</p>
                             </div>
                         </div>
@@ -128,51 +130,54 @@ export default function Chatbot() {
                                         : 'bg-[var(--muted)] text-[var(--foreground)] rounded-bl-md'
                                         }`}
                                 >
-                                    {/* Parse bold text */}
+                                    {/* Parse markdown (Links and Bold) */}
                                     {msg.content.split('\n').map((line, i) => (
                                         <p key={i} className={i > 0 ? 'mt-1.5' : ''}>
-                                            {line.split(/(\*\*[^*]+\*\*)/).map((part, j) =>
-                                                part.startsWith('**') && part.endsWith('**') ? (
-                                                    <strong key={j} className="font-semibold">{part.slice(2, -2)}</strong>
-                                                ) : (
-                                                    <span key={j}>{part}</span>
-                                                )
-                                            )}
+                                            {line.split(/(\[.+?\]\(.+?\))|(\*\*.+?\*\*)|(\*[^*]+\*)/g).filter(Boolean).map((part, j) => {
+                                                // 1. Link pattern: [Text](URL)
+                                                const linkMatch = part.match(/\[(.+?)\]\((.+?)\)/);
+                                                if (linkMatch) {
+                                                    return (
+                                                        <Link
+                                                            key={j}
+                                                            href={linkMatch[2]}
+                                                            className={`${msg.role === 'user' ? 'text-white bg-white/10' : 'text-blue-600 bg-blue-50'} hover:underline font-semibold underline-offset-2 px-1.5 py-0.5 rounded inline-flex items-center gap-1`}
+                                                        >
+                                                            {linkMatch[1]}
+                                                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                                            </svg>
+                                                        </Link>
+                                                    );
+                                                }
+                                                // 2. Bold pattern: **Text**
+                                                if (part.startsWith('**') && part.endsWith('**')) {
+                                                    return (
+                                                        <strong key={j} className={`font-semibold ${msg.role === 'user' ? 'text-white' : 'text-[var(--foreground)]'}`}>
+                                                            {part.slice(2, -2)}
+                                                        </strong>
+                                                    );
+                                                }
+                                                // 3. Italic pattern: *Text*
+                                                if (part.startsWith('*') && part.endsWith('*')) {
+                                                    return (
+                                                        <em key={j} className="italic opacity-90">
+                                                            {part.slice(1, -1)}
+                                                        </em>
+                                                    );
+                                                }
+                                                // 4. Plain text
+                                                return <span key={j}>{part}</span>;
+                                            })}
                                         </p>
                                     ))}
 
                                     {/* Product cards */}
                                     {msg.products && msg.products.length > 0 && (
                                         <div className="mt-3 space-y-2">
-                                            {msg.products.map((product) => {
-                                                const catColors: Record<string, string> = {
-                                                    skin: 'from-[#fce4ec] to-[#f8bbd0]',
-                                                    hand: 'from-[#e3f2fd] to-[#bbdefb]',
-                                                    body: 'from-[#e0f2f1] to-[#b2dfdb]',
-                                                    toothpaste: 'from-[#e8f5e9] to-[#c8e6c9]',
-                                                };
-                                                const grad = catColors[product.category] || 'from-[#f3e5f5] to-[#e1bee7]';
-                                                return (
-                                                    <div
-                                                        key={product.id}
-                                                        className="flex items-center gap-3 p-2.5 rounded-xl bg-white border border-[var(--border)] hover:shadow-md transition-all cursor-pointer hover:-translate-y-0.5"
-                                                    >
-                                                        <div className={`w-11 h-11 rounded-lg flex-shrink-0 flex items-center justify-center bg-gradient-to-br ${grad}`}>
-                                                            <svg viewBox="0 0 30 60" fill="none" className="h-7">
-                                                                <rect x="11" y="1" width="8" height="6" rx="1.5" fill="currentColor" opacity="0.3" />
-                                                                <rect x="12" y="7" width="6" height="4" rx="1" fill="currentColor" opacity="0.2" />
-                                                                <rect x="5" y="11" width="20" height="44" rx="4" fill="currentColor" opacity="0.25" />
-                                                                <rect x="8" y="22" width="14" height="12" rx="2" fill="white" opacity="0.3" />
-                                                            </svg>
-                                                        </div>
-                                                        <div className="flex-1 min-w-0">
-                                                            <p className="text-xs font-semibold truncate">{product.name}</p>
-                                                            <p className="text-[10px] text-[var(--muted-foreground)]">{product.category} · {product.brand}</p>
-                                                        </div>
-                                                        <span className="text-xs font-bold text-[var(--accent-dark)]">{product.price.toLocaleString()} FCFA</span>
-                                                    </div>
-                                                );
-                                            })}
+                                            {msg.products.map((product) => (
+                                                <ChatProductCard key={product.id} product={product} />
+                                            ))}
                                         </div>
                                     )}
                                 </div>
@@ -223,5 +228,83 @@ export default function Chatbot() {
                 </div>
             )}
         </>
+    );
+}
+
+function ChatProductCard({ product }: { product: Product }) {
+    const { track } = useTracker();
+    const [isFav, setIsFav] = useState(false);
+    const [inCart, setInCart] = useState(false);
+
+    const handleFavorite = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        setIsFav(!isFav);
+        if (!isFav) track(product.id, 'favorite');
+    };
+
+    const handleCart = (e: React.MouseEvent) => {
+        e.stopPropagation();
+        setInCart(!inCart);
+        if (!inCart) track(product.id, 'cart');
+    };
+
+    const handleClick = () => {
+        track(product.id, 'click');
+    };
+
+    // Tracking view
+    useEffect(() => {
+        track(product.id, 'view');
+    }, [product.id, track]);
+
+    return (
+        <div
+            onClick={handleClick}
+            className="group flex items-center justify-between p-2.5 rounded-xl bg-white border border-[var(--border)] hover:shadow-md transition-all cursor-pointer hover:-translate-y-0.5"
+        >
+            <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-lg flex-shrink-0 flex items-center justify-center bg-gray-100 overflow-hidden">
+                    {product.image_url && !product.image_url.startsWith('/products/') ? (
+                        <img src={product.image_url} alt={product.name} className="w-full h-full object-cover" />
+                    ) : (
+                        <span className="text-xl">🛍️</span>
+                    )}
+                </div>
+                <div className="flex-1 min-w-0 pr-2">
+                    <p className="text-xs font-semibold truncate text-[var(--foreground)]">{product.name}</p>
+                    <p className="text-[10px] text-[var(--muted-foreground)] truncate flex items-center gap-1">
+                        <span>{product.category} · {product.brand}</span>
+                        {product.color && (
+                            <span className="flex gap-0.5 ml-1">
+                                {product.color.split(',').filter(Boolean).map(c => (
+                                    <span key={c.trim()} className="w-2.5 h-2.5 rounded-full border border-gray-200" style={{ backgroundColor: c.trim() }} />
+                                ))}
+                            </span>
+                        )}
+                    </p>
+                    <p className="text-[11px] font-bold text-[var(--foreground)] mt-0.5">{product.price.toLocaleString()} FCFA</p>
+                </div>
+            </div>
+
+            {/* Quick Actions (Cart & Favorite) inside chat! */}
+            <div className="flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition-opacity pr-1">
+                <button
+                    onClick={handleFavorite}
+                    className={`p-1 rounded-md transition-all ${isFav ? 'text-red-500 bg-red-50' : 'text-gray-400 hover:text-red-500 hover:bg-gray-100'}`}
+                >
+                    <svg className="w-3.5 h-3.5" fill={isFav ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+                    </svg>
+                </button>
+                <button
+                    onClick={handleCart}
+                    className={`p-1 rounded-md transition-all ${inCart ? 'text-green-600 bg-green-50' : 'text-gray-400 hover:text-green-600 hover:bg-gray-100'}`}
+                >
+                    <svg className="w-3.5 h-3.5" fill={inCart ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 100 4 2 2 0 000-4z" />
+                    </svg>
+                </button>
+            </div>
+        </div>
     );
 }
